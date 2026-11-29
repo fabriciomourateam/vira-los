@@ -7,7 +7,7 @@ import {
   Undo2, Redo2, Search, Copy, Sparkles, ChevronDown, Library, Bookmark, X,
 } from 'lucide-react';
 
-import { generateAndSaveScreenshots, generateAndSaveScreenshotsHiFi } from '@/lib/clientScreenshots';
+import { generateAndSaveScreenshots } from '@/lib/clientScreenshots';
 
 const API = import.meta.env.VITE_API_URL || 'http://localhost:3001';
 
@@ -3100,16 +3100,18 @@ export default function CarouselEditor({
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ html: modifiedHtml, folderName }),
     });
-    const screenshots = await generateAndSaveScreenshotsHiFi(API, modifiedHtml, folderName, undefined, slideH);
+    // Servidor primeiro (Playwright, pixel-perfect: fontes carregadas, sem letras grudadas).
+    // O render no celular (html2canvas) só entra se o servidor falhar 2x.
+    const screenshots = await renderAndSaveScreenshots(modifiedHtml);
     if (!screenshots.length) {
-      throw new Error('Nenhum screenshot foi gerado — verifique o console para erros do html2canvas');
+      throw new Error('Nenhum screenshot foi gerado');
     }
     onScreenshotsUpdated(screenshots);
     return screenshots;
   }
 
   async function handleDownloadPngs() {
-    toast.info('Gerando PNGs com o que está no editor…');
+    toast.info('Gerando PNGs pixel-perfect no servidor…');
     setScreenshotLoading(true);
     try {
       const screenshots = await regenerateAllToDisk();
@@ -3139,7 +3141,7 @@ export default function CarouselEditor({
       const res = await fetch(`${API}/api/carousel/screenshots-pp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ html, folderName }),
+        body: JSON.stringify({ html, folderName, slideH }),
         signal: ctrl.signal,
       });
       clearTimeout(timer);
