@@ -107,7 +107,11 @@ Fluxo: **roteiro (§3) → HeyGen (rosto + voz do Fabricio) → `montar_reel.py`
    (`[{fala, headline, estilo: sans|serif|cta, punch}]`, 1 item por frase; ex.: `remotion/roteiro_exemplo.json`).
    Pausa = pontuação: vírgula curta, ponto/interrogação média, "…" suspense (com moderação). Escreva "mentoria" minúsculo
    (maiúsculo a voz soletra). O corte de pausas da etapa 3 acerta o ritmo, então não precisa caprichar.
-2. **Vídeo do clone — HeyGen** (PADRÃO): `scripts/heygen.py --texto roteiro.txt cru.mp4`.
+2. **Vídeo do clone — HeyGen** (PADRÃO desde 22/11: **conector MCP do HeyGen**, que gasta os créditos do PLANO, não a
+   carteira da API): `create_video_from_avatar` com o look `38c2485afd8543d4aefb2762b4cffbf8`, a voz
+   `7b825d5b33a44813a80b6ae192269ce9` (`heygen_voice`/`heygen-voice-1`), `engine: avatar_iv` e `aspectRatio: 9:16`; depois
+   `get_video` até `completed` e baixar o `video_url`. Sem o conector, use `scripts/heygen.py --texto roteiro.txt cru.mp4`.
+   Memória da área (vídeos feitos, créditos, decisões): repo controle-de-pacientes, `docs/areas/VIDEOS_IA.md`.
    Avatar de FOTO "Consultoria Esportiva FMTeam" (look `38c2485afd8543d4aefb2762b4cffbf8`, criado no site com um quadro do
    vídeo real dele) + voz que o HeyGen clonou dele (`7b825d5b33a44813a80b6ae192269ce9`); Avatar IV ligado, 720x1280.
    - Chave em `HEYGEN_API_KEY` ou `~/.heygen/key` (pedir pelo formulário seguro de credencial, nunca no chat; nunca commitar).
@@ -123,6 +127,9 @@ Fluxo: **roteiro (§3) → HeyGen (rosto + voz do Fabricio) → `montar_reel.py`
    silêncio > 0,25 s (jump cut, como nas refs; 27,9 s → 24,9 s no teste); alinha cada frase às palavras (difflib);
    suaviza a pele (bilateral 80%, `--sem-pele` desliga); grava `remotion/public/base.mp4` + `src/data/*.json`.
 4. **Remotion**: `cd remotion && npm ci && npx remotion render src/index.ts Reel2 out/reel.mp4 …` (ver `remotion/README.md`).
+   Legenda PADRÃO (23/11, pedido "fonte boa"): Montserrat ExtraBold, maiúscula, contorno preto (`config.legenda: "bold"`;
+   `"serif"` volta à antiga). Careta/boca exagerada do avatar num trecho: `config.cobrir: [{de, ate, texto}]` põe um
+   cartão de texto por cima (o áudio segue). Subtítulo do CTA por frase: campo `sub` no roteiro.json.
    Headline no topo trocando por frase (corte seco), legenda palavra a palavra em serifa (y≈83%), punch-in 1.12 alternado,
    sem música e sem SFX (§1).
 5. Entregue o mp4 + a legenda do post (copy) + o aviso de IA exigido pelo Meta (§4).
