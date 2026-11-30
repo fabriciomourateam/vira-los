@@ -27,7 +27,13 @@ def palavras(video, tmp):
         x = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32) / 32768
     m = WhisperModel("large-v3-turbo", device="cpu", compute_type="int8")
     segs, _ = m.transcribe(x, language="pt", word_timestamps=True)
-    return [{"w": y.word.strip(), "s": y.start, "e": y.end} for s in segs for y in s.words]
+    out = []
+    for y in (y for s in segs for y in s.words):
+        w = y.word.strip()
+        if w.startswith("-") and out:  # Whisper quebra "check-in" em "check" + "-in"
+            out[-1]["w"] += w; out[-1]["e"] = y.end; continue
+        out.append({"w": w, "s": y.start, "e": y.end})
+    return out
 
 
 def main():
@@ -78,7 +84,7 @@ def main():
     P = []
     for n, (fr, i) in enumerate(zip(R, idx)):
         P.append({"fala": fr["fala"], "headline": fr["headline"], "estilo": fr.get("estilo", "sans"),
-                  "punch": fr.get("punch", n % 2 == 1), "de": 0.0 if n == 0 else round(NW[i]["s"] - 0.03, 3)})
+                  "punch": fr.get("punch", n % 2 == 1), **({"sub": fr["sub"]} if fr.get("sub") else {}), "de": 0.0 if n == 0 else round(NW[i]["s"] - 0.03, 3)})
     for n in range(len(P)):
         P[n]["ate"] = P[n + 1]["de"] if n + 1 < len(P) else dur
 
