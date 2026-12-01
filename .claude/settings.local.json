@@ -1,7 +1,8 @@
 {
   "permissions": {
     "allow": [
-      "Bash(grep -n \"generate-caption\" /c/Users/fhbom/vira-los/server/routes/*.js)"
+      "Bash(grep -n \"generate-caption\" /c/Users/fhbom/vira-los/server/routes/*.js)",
+      "Bash(gh api -X POST repos/fabriciomourateam/vira-los/actions/workflows/daily-content.yml/dispatches*)"
     ]
   }
 }
