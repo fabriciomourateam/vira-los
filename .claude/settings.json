@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(gh api -X POST repos/fabriciomourateam/vira-los/actions/workflows/daily-content.yml/dispatches -f ref=main -i *)"
+    ]
+  }
+}
