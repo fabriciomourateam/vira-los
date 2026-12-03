@@ -318,7 +318,12 @@ router.post('/reels/:shortCode/transcribe', async (req, res) => {
     db.updateJohnHulkReel(shortCode, { transcription, transcribedAt: Date.now() });
     res.json({ transcription, cached: false, hadAudio: !!transcription });
   } catch (e) {
-    res.status(502).json({ error: e.message || 'Falha ao transcrever.' });
+    // Diagnóstico: diz QUAL serviço recusou (só o host, nunca a URL: tem token na query).
+    let host = '';
+    try { if (e.config && e.config.url) host = new URL(e.config.url).hostname; } catch { /* ignora */ }
+    const upstream = e.response && e.response.status ? ` [${host || 'serviço externo'} HTTP ${e.response.status}]` : '';
+    console.error('[johnHulk/transcribe]', shortCode, e.message, host);
+    res.status(502).json({ error: (e.message || 'Falha ao transcrever.') + upstream });
   }
 });
 
