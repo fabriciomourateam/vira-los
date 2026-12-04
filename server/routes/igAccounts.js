@@ -8,6 +8,7 @@
  * GET  /api/ig-accounts/connect?key=mentoria → redireciona pro login do Instagram
  *      (o retorno cai em /api/instagram/callback com state=acct:<key>, que chama handleCallback)
  * POST /api/ig-accounts/:key/schedule        → { images:[base64 jpeg|png], caption, scheduledFor }
+ *      ou reels: { video: base64 mp4, cover?: base64 jpeg|png, thumbOffset?: ms, caption, scheduledFor }
  * GET  /api/ig-accounts/schedules            → lista agendamentos
  * DELETE /api/ig-accounts/schedules/:id      → cancela agendamento pendente
  * POST /api/ig-accounts/run-due              → publica o que já venceu (chamado no horário;
@@ -115,14 +116,25 @@ async function ensureFresh(key) {
 
 // ─── Publicação ─────────────────────────────────────────────────────────────
 
-async function waitReady(id, token) {
-  for (let i = 0; i < 40; i++) {
+async function waitReady(id, token, tries = 40) {
+  for (let i = 0; i < tries; i++) {
     const r = await axios.get(`${IG_GRAPH}/${id}`, { params: { fields: 'status_code', access_token: token }, timeout: 15000 });
     if (r.data.status_code === 'FINISHED') return;
     if (r.data.status_code === 'ERROR') throw new Error(`container ${id} com erro`);
     await new Promise((ok) => setTimeout(ok, 3000));
   }
   throw new Error(`container ${id} não ficou pronto`);
+}
+
+async function publishReel(acc, s) {
+  const t = acc.accessToken;
+  const base = `${IG_GRAPH}/${acc.igUserId}`;
+  const params = { media_type: 'REELS', video_url: s.videoUrl, caption: s.caption, share_to_feed: true, access_token: t };
+  if (s.coverUrl) params.cover_url = s.coverUrl;
+  else if (Number.isFinite(s.thumbOffset)) params.thumb_offset = s.thumbOffset;
+  const r = await axios.post(`${base}/media`, null, { params, timeout: 60000 });
+  await waitReady(r.data.id, t, 120); // vídeo: até ~6 min processando na Meta
+  return publishWithRetry(base, r.data.id, t);
 }
 
 async function publish(acc, imageUrls, caption) {
@@ -175,12 +187,37 @@ async function publishWithRetry(base, creationId, t) {
 router.post('/:key/schedule', async (req, res) => {
   const key = req.params.key;
   if (!getAccounts()[key]) return res.status(404).json({ error: `Conta "${key}" não conectada.` });
-  const { images, caption = '', scheduledFor } = req.body || {};
-  if (!Array.isArray(images) || images.length < 1 || images.length > 10) {
-    return res.status(400).json({ error: 'images: 1 a 10 imagens em base64.' });
-  }
+  const { images, video, cover, thumbOffset, caption = '', scheduledFor } = req.body || {};
   const when = new Date(scheduledFor);
   if (isNaN(when)) return res.status(400).json({ error: 'scheduledFor inválido (ISO 8601).' });
+
+  // Reels: um vídeo mp4 (base64) + capa opcional
+  if (video) {
+    const id = uuidv4();
+    const dir = path.join(PUB_DIR, id);
+    fs.mkdirSync(dir, { recursive: true });
+    const entry = { id, key, type: 'reels', caption, scheduledFor: when.toISOString(), status: 'pending', createdAt: new Date().toISOString() };
+    try {
+      fs.writeFileSync(path.join(dir, 'reel.mp4'), Buffer.from(String(video).replace(/^data:[^,]+,/, ''), 'base64'));
+      entry.videoUrl = `${SERVER_URL}/output/igpub/${id}/reel.mp4`;
+      if (cover) {
+        let buf = Buffer.from(String(cover).replace(/^data:[^,]+,/, ''), 'base64');
+        if (sharp) buf = await sharp(buf).resize({ width: 1080, withoutEnlargement: true }).flatten({ background: '#000' }).jpeg({ quality: 90 }).toBuffer();
+        fs.writeFileSync(path.join(dir, 'cover.jpg'), buf);
+        entry.coverUrl = `${SERVER_URL}/output/igpub/${id}/cover.jpg`;
+      } else if (Number.isFinite(+thumbOffset)) entry.thumbOffset = +thumbOffset;
+    } catch (err) {
+      return res.status(400).json({ error: 'Vídeo/capa inválidos: ' + err.message });
+    }
+    const all = getSchedules();
+    all[id] = entry;
+    saveSchedules(all);
+    return res.json(entry);
+  }
+
+  if (!Array.isArray(images) || images.length < 1 || images.length > 10) {
+    return res.status(400).json({ error: 'images: 1 a 10 imagens em base64 (ou video pra reels).' });
+  }
 
   const id = uuidv4();
   const dir = path.join(PUB_DIR, id);
@@ -232,7 +269,7 @@ async function runDue() {
       saveSchedules(all);
       try {
         const acc = await ensureFresh(s.key);
-        const mediaId = await publish(acc, s.imageUrls, s.caption);
+        const mediaId = s.type === 'reels' ? await publishReel(acc, s) : await publish(acc, s.imageUrls, s.caption);
         Object.assign(all[s.id], { status: 'done', mediaId, postedAt: new Date().toISOString() });
         console.log(`✅ [ig:${s.key}] publicado ${mediaId}`);
       } catch (err) {
