@@ -1251,7 +1251,7 @@ async function generateDailyCarousel({ trigger = 'manual', batchId = `johnhulk_$
       ...(emailMode ? { mode: 'email', emailSent } : {}),
       steps,
       note,
-      status: errors.length === 0 ? 'done' : (carouselId ? 'partial' : 'error'),
+      status: errors.length === 0 ? 'done' : ((carouselId || emailSent) ? 'partial' : 'error'),
       errors,
     };
     try { db.updateJohnHulkBatch(batchId, batch); } catch (e) { console.error('[JohnHulk] falha ao salvar batch:', e.message); }
