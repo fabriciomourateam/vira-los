@@ -30,6 +30,7 @@ const path = require('path');
 const router = express.Router();
 const db = require('../db/database');
 const johnHulk = require('../services/johnHulkService');
+const scriptMail = require('../services/johnHulkScriptMail');
 
 router.get('/', (req, res) => {
   const batches = db.getAllJohnHulkBatches().map((b) => johnHulk.hydrateBatch(b));
@@ -39,14 +40,21 @@ router.get('/', (req, res) => {
 router.post('/generate', (req, res) => {
   const trigger = req.body && req.body.trigger === 'cron' ? 'cron' : 'manual';
 
-  // Mesma proteção do /api/daily-content/generate: se DAILY_CRON_SECRET estiver
-  // setada, o trigger 'cron' exige o header x-cron-key correto.
-  const secret = process.env.DAILY_CRON_SECRET;
-  if (trigger === 'cron' && secret && req.get('x-cron-key') !== secret) {
+  const emailMode = trigger === 'cron' && scriptMail.enabled();
+  const secret = emailMode ? process.env.JOHN_HULK_EMAIL_CRON_KEY : process.env.DAILY_CRON_SECRET;
+  const header = emailMode ? 'x-john-hulk-email-key' : 'x-cron-key';
+  if (emailMode && !secret) return res.status(503).json({ error: 'Envio por e-mail exige autenticação do cron.' });
+  if (trigger === 'cron' && secret && req.get(header) !== secret) {
     return res.status(401).json({ error: 'cron key inválida' });
   }
 
-  if (!db.getJohnHulkSettings().johnHulkEnabled) {
+  if (emailMode) {
+    try {
+      scriptMail.config();
+      if (scriptMail.read(scriptMail.today())?.sentId) return res.json({ skipped: 'already_sent', mode: 'email' });
+    } catch (_) { return res.status(503).json({ error: 'Envio por e-mail não configurado.' }); }
+  }
+  if (!emailMode && !db.getJohnHulkSettings().johnHulkEnabled) {
     return res.json({ skipped: 'disabled' });
   }
 
@@ -55,8 +63,9 @@ router.post('/generate', (req, res) => {
   }
 
   // Responde imediatamente — geração roda em background (pode levar minutos).
-  res.json({ started: true });
-  johnHulk.generateDailyCarousel({ trigger })
+  const batchId = `johnhulk_${Date.now()}`;
+  res.json({ started: true, mode: emailMode ? 'email' : 'carousel', batchId });
+  johnHulk.generateDailyCarousel({ trigger, batchId })
     .then((b) => console.log(`[JohnHulk] batch ${trigger}: ${b ? `${b.id} (${b.status})` : 'ignorado (kill-switch ou já existe hoje)'}`))
     .catch((e) => console.error('[JohnHulk] geração falhou:', e.message));
 });
