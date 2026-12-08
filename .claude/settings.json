@@ -3,5 +3,103 @@
     "allow": [
       "Bash(gh api -X POST repos/fabriciomourateam/vira-los/actions/workflows/daily-content.yml/dispatches -f ref=main -i *)"
     ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "NODE_USE_ENV_PROXY=1 NODE_NO_WARNINGS=1 node \"$CLAUDE_PROJECT_DIR/.claude/hooks/escritorio.mjs\"",
+            "async": true,
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "NODE_USE_ENV_PROXY=1 NODE_NO_WARNINGS=1 node \"$CLAUDE_PROJECT_DIR/.claude/hooks/escritorio.mjs\"",
+            "async": true,
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "NODE_USE_ENV_PROXY=1 NODE_NO_WARNINGS=1 node \"$CLAUDE_PROJECT_DIR/.claude/hooks/escritorio.mjs\"",
+            "async": true,
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "NODE_USE_ENV_PROXY=1 NODE_NO_WARNINGS=1 node \"$CLAUDE_PROJECT_DIR/.claude/hooks/escritorio.mjs\"",
+            "async": true,
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "NODE_USE_ENV_PROXY=1 NODE_NO_WARNINGS=1 node \"$CLAUDE_PROJECT_DIR/.claude/hooks/escritorio.mjs\"",
+            "async": true,
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "NODE_USE_ENV_PROXY=1 NODE_NO_WARNINGS=1 node \"$CLAUDE_PROJECT_DIR/.claude/hooks/escritorio.mjs\"",
+            "async": true,
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "NODE_USE_ENV_PROXY=1 NODE_NO_WARNINGS=1 node \"$CLAUDE_PROJECT_DIR/.claude/hooks/escritorio.mjs\"",
+            "async": true,
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "NODE_USE_ENV_PROXY=1 NODE_NO_WARNINGS=1 node \"$CLAUDE_PROJECT_DIR/.claude/hooks/escritorio.mjs\"",
+            "async": true,
+            "timeout": 10
+          }
+        ]
+      }
+    ]
   }
 }
