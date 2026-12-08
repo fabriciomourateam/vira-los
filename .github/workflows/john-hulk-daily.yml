@@ -25,14 +25,22 @@ jobs:
         env:
           BASE: https://vira-los.fly.dev
           KEY: ${{ secrets.DAILY_CRON_SECRET }}   # opcional; só é exigida se setada no Fly
+          EMAIL_KEY: ${{ secrets.JOHN_HULK_EMAIL_CRON_KEY }}
         run: |
           set -e
           today=$(TZ=America/Sao_Paulo date +%F)
           echo "Acordando a máquina e disparando a geração John Hulk de $today..."
-          curl -sS -m 60 -X POST "$BASE/api/john-hulk/generate" \
+          start=$(curl -fsS -m 60 -X POST "$BASE/api/john-hulk/generate" \
             -H "Content-Type: application/json" \
             -H "x-cron-key: $KEY" \
-            -d '{"trigger":"cron"}' || true
+            -H "x-john-hulk-email-key: $EMAIL_KEY" \
+            -d '{"trigger":"cron"}')
+          skip=$(jq -r '.skipped // empty' <<< "$start")
+          if [ -n "$skip" ]; then echo "Ignorado: $skip"; exit 0; fi
+          mode=$(jq -r '.mode // "carousel"' <<< "$start")
+          id=$(jq -r '.batchId // empty' <<< "$start")
+          if [ "$mode" = email ] && [ -z "$id" ]; then exit 1; fi
+          jq -e '.started == true' <<< "$start" > /dev/null
 
           echo "Aguardando o batch ficar pronto (mantém a máquina acordada)..."
           for i in $(seq 1 40); do
@@ -40,8 +48,8 @@ jobs:
             resp=$(curl -sS -m 30 "$BASE/api/john-hulk" || echo '{}')
             # Prioriza SUCESSO: qualquer batch de hoje done/partial (mesmo sem reel
             # novo, "done" sem carouselId é sucesso — não é erro) reporta done.
-            status=$(echo "$resp" | jq -r --arg d "$today" '
-              [.batches[]? | select(.date==$d)] as $t
+            status=$(echo "$resp" | jq -r --arg d "$today" --arg mode "$mode" --arg id "$id" '
+              [.batches[]? | select(.date==$d and ((.mode // "carousel")==$mode) and ($mode != "email" or .id==$id))] as $t
               | if   ([$t[] | select(.status=="done" or .status=="partial")] | length) > 0 then "done"
                 elif ([$t[] | select(.status=="generating")] | length) > 0 then "generating"
                 elif ([$t[] | select(.status=="error")] | length) > 0 then "error"
@@ -49,6 +57,14 @@ jobs:
             echo "  tentativa $i — status de hoje: $status"
             if [ "$status" = "done" ] || [ "$status" = "partial" ]; then
               echo "✅ Batch John Hulk de $today concluído (status: $status)."
+              if [ "$mode" = email ]; then
+                if jq -e --arg id "$id" 'any(.batches[]?; .id==$id and .emailSent==true)' <<< "$resp" > /dev/null; then
+                  echo "Roteiro aceito pelo provedor de e-mail."
+                else
+                  echo "Nenhum roteiro enviado nesta execução."
+                fi
+                exit 0
+              fi
               echo "----- resumo do batch de hoje -----"
               echo "$resp" | jq -r --arg d "$today" '
                 .batches[] | select(.date==$d)
@@ -57,6 +73,7 @@ jobs:
               exit 0
             fi
             if [ "$status" = "error" ]; then
+              if [ "$mode" = email ]; then echo "Não foi possível enviar o roteiro."; exit 1; fi
               errs=$(echo "$resp" | jq -r --arg d "$today" '[.batches[]? | select(.date==$d and .status=="error") | .errors[]?] | unique | join(" || ")')
               echo "❌ Geração John Hulk de $today falhou no servidor. Erros: $errs"
               exit 1
