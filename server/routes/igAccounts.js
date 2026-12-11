@@ -227,7 +227,17 @@ function maybeMirror(all, entry) {
   const m = getMirror();
   if (!m || !m.from || !m.to || entry.key !== m.from || !getAccounts()[m.to]) return;
   if (m.startAt && entry.scheduledFor < new Date(m.startAt).toISOString()) return;
-  const when = new Date(new Date(entry.scheduledFor).getTime() + (Number(m.delayMin) || 90) * 60000).toISOString();
+  // hourMap (horário de Brasília): { "9": "10:30", "12": "15:00", "19": "19:00" } leva o post das 9h pras 10h30 etc.,
+  // mantendo os minutos de diferença (o normal 15 min depois do teste continua 15 min depois). Sem regra: + delayMin.
+  const src = new Date(entry.scheduledFor);
+  const brt = new Date(src.getTime() - 3 * 3600000);
+  const slot = m.hourMap && m.hourMap[String(brt.getUTCHours())];
+  let when;
+  if (slot) {
+    const [hh, mm] = slot.split(':').map(Number);
+    const t = new Date(Date.UTC(brt.getUTCFullYear(), brt.getUTCMonth(), brt.getUTCDate(), hh, mm + brt.getUTCMinutes()) + 3 * 3600000);
+    when = t.toISOString();
+  } else when = new Date(src.getTime() + (Number(m.delayMin) || 90) * 60000).toISOString();
   const c = copyEntry(entry, m.to, when, { mirrorOf: entry.id });
   all[c.id] = c;
   entry.mirrorId = c.id;
@@ -235,11 +245,11 @@ function maybeMirror(all, entry) {
 
 router.get('/mirror', (req, res) => res.json(getMirror() || {}));
 router.put('/mirror', (req, res) => {
-  const { from, to, delayMin = 90, startAt = null, off } = req.body || {};
+  const { from, to, delayMin = 90, startAt = null, hourMap = null, off } = req.body || {};
   if (off) { db.writeObj('ig_mirror', {}); return res.json({}); }
   const acc = getAccounts();
   if (!acc[from] || !acc[to]) return res.status(400).json({ error: 'from/to precisam ser contas conectadas' });
-  const m = { from, to, delayMin: Number(delayMin), startAt: startAt ? new Date(startAt).toISOString() : null };
+  const m = { from, to, delayMin: Number(delayMin), startAt: startAt ? new Date(startAt).toISOString() : null, hourMap };
   db.writeObj('ig_mirror', m);
   res.json(m);
 });
