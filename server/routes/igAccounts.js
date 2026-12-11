@@ -8,7 +8,10 @@
  * GET  /api/ig-accounts/connect?key=mentoria → redireciona pro login do Instagram
  *      (o retorno cai em /api/instagram/callback com state=acct:<key>, que chama handleCallback)
  * POST /api/ig-accounts/:key/schedule        → { images:[base64 jpeg|png], caption, scheduledFor }
- *      ou reels: { video: base64 mp4, cover?: base64 jpeg|png, thumbOffset?: ms, caption, scheduledFor }
+ *      ou reels: { video: base64 mp4, cover?: base64 jpeg|png, thumbOffset?: ms, caption, scheduledFor,
+ *                  trial?: true, trialGraduation?: 'MANUAL'|'SS_PERFORMANCE' }
+ *      trial=true publica como "reels de teste" (só pra não seguidores). Com MANUAL (padrão) ele
+ *      nunca vai pro perfil sozinho; com SS_PERFORMANCE o Instagram libera se for bem.
  * GET  /api/ig-accounts/schedules            → lista agendamentos
  * DELETE /api/ig-accounts/schedules/:id      → cancela agendamento pendente
  * POST /api/ig-accounts/run-due              → publica o que já venceu (chamado no horário;
@@ -132,6 +135,11 @@ async function publishReel(acc, s) {
   const params = { media_type: 'REELS', video_url: s.videoUrl, caption: s.caption, share_to_feed: true, access_token: t };
   if (s.coverUrl) params.cover_url = s.coverUrl;
   else if (Number.isFinite(s.thumbOffset)) params.thumb_offset = s.thumbOffset;
+  if (s.trial) {
+    // Reels de teste: vai só pra quem não segue; graduação manual = não aparece no perfil sozinho.
+    params.trial_params = JSON.stringify({ graduation_strategy: s.trial.graduation_strategy || 'MANUAL' });
+    delete params.share_to_feed;
+  }
   const r = await axios.post(`${base}/media`, null, { params, timeout: 60000 });
   await waitReady(r.data.id, t, 120); // vídeo: até ~6 min processando na Meta
   return publishWithRetry(base, r.data.id, t);
@@ -187,7 +195,7 @@ async function publishWithRetry(base, creationId, t) {
 router.post('/:key/schedule', async (req, res) => {
   const key = req.params.key;
   if (!getAccounts()[key]) return res.status(404).json({ error: `Conta "${key}" não conectada.` });
-  const { images, video, cover, thumbOffset, caption = '', scheduledFor } = req.body || {};
+  const { images, video, cover, thumbOffset, caption = '', scheduledFor, trial, trialGraduation } = req.body || {};
   const when = new Date(scheduledFor);
   if (isNaN(when)) return res.status(400).json({ error: 'scheduledFor inválido (ISO 8601).' });
 
@@ -197,6 +205,11 @@ router.post('/:key/schedule', async (req, res) => {
     const dir = path.join(PUB_DIR, id);
     fs.mkdirSync(dir, { recursive: true });
     const entry = { id, key, type: 'reels', caption, scheduledFor: when.toISOString(), status: 'pending', createdAt: new Date().toISOString() };
+    if (trial) {
+      const g = String(trialGraduation || 'MANUAL').toUpperCase();
+      if (!['MANUAL', 'SS_PERFORMANCE'].includes(g)) return res.status(400).json({ error: 'trialGraduation: MANUAL ou SS_PERFORMANCE.' });
+      entry.trial = { graduation_strategy: g };
+    }
     try {
       fs.writeFileSync(path.join(dir, 'reel.mp4'), Buffer.from(String(video).replace(/^data:[^,]+,/, ''), 'base64'));
       entry.videoUrl = `${SERVER_URL}/output/igpub/${id}/reel.mp4`;
