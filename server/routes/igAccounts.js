@@ -12,6 +12,8 @@
  *                  trial?: true, trialGraduation?: 'MANUAL'|'SS_PERFORMANCE', aiGenerated?: true }
  *      aiGenerated=true manda is_ai_generated (rótulo "Info de IA"); se a Meta recusar, publica sem e grava aiLabel.
  * PATCH /api/ig-accounts/schedules/:id       → { aiGenerated: true|false } num reels pendente
+ * POST /api/ig-accounts/:key/schedule-copy   → { fromId, scheduledFor, trial?, aiGenerated?, caption? } copia um post existente
+ * GET|PUT /api/ig-accounts/mirror            → { from, to, delayMin, startAt } espelha os novos agendamentos de `from` em `to`
  *      trial=true publica como "reels de teste" (só pra não seguidores). Com MANUAL (padrão) ele
  *      nunca vai pro perfil sozinho; com SS_PERFORMANCE o Instagram libera se for bem.
  * GET  /api/ig-accounts/schedules            → lista agendamentos
@@ -206,6 +208,65 @@ async function publishWithRetry(base, creationId, t) {
   }
 }
 
+// ─── Espelho (conta nova recebe cópia dos posts de outra) ─────────────────────
+// Config em db 'ig_mirror': { from:'mentoria', to:'mentoria2', delayMin:90, startAt:ISO }.
+// Todo agendamento novo de `from` com horário >= startAt ganha uma cópia em `to`, delayMin depois,
+// reaproveitando os mesmos arquivos (imagens/vídeo/capa) e as mesmas opções (teste, rótulo de IA).
+const getMirror = () => db.readObj('ig_mirror');
+function copyEntry(src, key, whenIso, extra = {}) {
+  const e = { id: uuidv4(), key, caption: src.caption, scheduledFor: whenIso, status: 'pending', createdAt: new Date().toISOString(), copyOf: src.id };
+  if (src.type === 'reels') {
+    Object.assign(e, { type: 'reels', videoUrl: src.videoUrl });
+    if (src.coverUrl) e.coverUrl = src.coverUrl; else if (Number.isFinite(src.thumbOffset)) e.thumbOffset = src.thumbOffset;
+    if (src.trial) e.trial = { ...src.trial };
+    if (src.aiGenerated) e.aiGenerated = true;
+  } else e.imageUrls = [...src.imageUrls];
+  return Object.assign(e, extra);
+}
+function maybeMirror(all, entry) {
+  const m = getMirror();
+  if (!m || !m.from || !m.to || entry.key !== m.from || !getAccounts()[m.to]) return;
+  if (m.startAt && entry.scheduledFor < new Date(m.startAt).toISOString()) return;
+  const when = new Date(new Date(entry.scheduledFor).getTime() + (Number(m.delayMin) || 90) * 60000).toISOString();
+  const c = copyEntry(entry, m.to, when, { mirrorOf: entry.id });
+  all[c.id] = c;
+  entry.mirrorId = c.id;
+}
+
+router.get('/mirror', (req, res) => res.json(getMirror() || {}));
+router.put('/mirror', (req, res) => {
+  const { from, to, delayMin = 90, startAt = null, off } = req.body || {};
+  if (off) { db.writeObj('ig_mirror', {}); return res.json({}); }
+  const acc = getAccounts();
+  if (!acc[from] || !acc[to]) return res.status(400).json({ error: 'from/to precisam ser contas conectadas' });
+  const m = { from, to, delayMin: Number(delayMin), startAt: startAt ? new Date(startAt).toISOString() : null };
+  db.writeObj('ig_mirror', m);
+  res.json(m);
+});
+
+// Agenda uma cópia de um post já existente (publicado ou não) em outra conta, sem reenviar arquivos.
+// { fromId, scheduledFor, trial?:bool, trialGraduation?, aiGenerated?:bool, caption? }
+router.post('/:key/schedule-copy', (req, res) => {
+  const key = req.params.key;
+  if (!getAccounts()[key]) return res.status(404).json({ error: `Conta "${key}" não conectada.` });
+  const { fromId, scheduledFor, trial, trialGraduation, aiGenerated, caption } = req.body || {};
+  const all = getSchedules();
+  const src = all[fromId];
+  if (!src) return res.status(404).json({ error: 'fromId não encontrado' });
+  const when = new Date(scheduledFor);
+  if (isNaN(when)) return res.status(400).json({ error: 'scheduledFor inválido (ISO 8601).' });
+  const c = copyEntry(src, key, when.toISOString());
+  if (caption) c.caption = caption;
+  if (c.type === 'reels') {
+    if (trial === true) c.trial = { graduation_strategy: String(trialGraduation || 'MANUAL').toUpperCase() };
+    if (trial === false) delete c.trial;
+    if (typeof aiGenerated === 'boolean') c.aiGenerated = aiGenerated;
+  }
+  all[c.id] = c;
+  saveSchedules(all);
+  res.json(c);
+});
+
 // ─── Agendamento ────────────────────────────────────────────────────────────
 
 router.post('/:key/schedule', async (req, res) => {
@@ -241,6 +302,7 @@ router.post('/:key/schedule', async (req, res) => {
     }
     const all = getSchedules();
     all[id] = entry;
+    maybeMirror(all, entry);
     saveSchedules(all);
     return res.json(entry);
   }
@@ -267,6 +329,7 @@ router.post('/:key/schedule', async (req, res) => {
   }
   const all = getSchedules();
   all[id] = { id, key, imageUrls: urls, caption, scheduledFor: when.toISOString(), status: 'pending', createdAt: new Date().toISOString() };
+  maybeMirror(all, all[id]);
   saveSchedules(all);
   res.json(all[id]);
 });
@@ -285,6 +348,7 @@ router.patch('/schedules/:id', (req, res) => {
   const { aiGenerated } = req.body || {};
   if (typeof aiGenerated !== 'boolean') return res.status(400).json({ error: 'aiGenerated: true ou false' });
   s.aiGenerated = aiGenerated;
+  if (s.mirrorId && all[s.mirrorId] && all[s.mirrorId].status === 'pending') all[s.mirrorId].aiGenerated = aiGenerated;
   saveSchedules(all);
   res.json(s);
 });
@@ -295,6 +359,8 @@ router.delete('/schedules/:id', (req, res) => {
   if (!s) return res.status(404).json({ error: 'não encontrado' });
   if (s.status !== 'pending') return res.status(400).json({ error: `status ${s.status}, não dá pra cancelar` });
   s.status = 'canceled';
+  // cancelou o original: cancela a cópia espelhada pendente também
+  if (s.mirrorId && all[s.mirrorId] && all[s.mirrorId].status === 'pending') all[s.mirrorId].status = 'canceled';
   saveSchedules(all);
   res.json(s);
 });
