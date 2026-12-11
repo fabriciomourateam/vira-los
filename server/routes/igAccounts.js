@@ -9,7 +9,9 @@
  *      (o retorno cai em /api/instagram/callback com state=acct:<key>, que chama handleCallback)
  * POST /api/ig-accounts/:key/schedule        → { images:[base64 jpeg|png], caption, scheduledFor }
  *      ou reels: { video: base64 mp4, cover?: base64 jpeg|png, thumbOffset?: ms, caption, scheduledFor,
- *                  trial?: true, trialGraduation?: 'MANUAL'|'SS_PERFORMANCE' }
+ *                  trial?: true, trialGraduation?: 'MANUAL'|'SS_PERFORMANCE', aiGenerated?: true }
+ *      aiGenerated=true manda is_ai_generated (rótulo "Info de IA"); se a Meta recusar, publica sem e grava aiLabel.
+ * PATCH /api/ig-accounts/schedules/:id       → { aiGenerated: true|false } num reels pendente
  *      trial=true publica como "reels de teste" (só pra não seguidores). Com MANUAL (padrão) ele
  *      nunca vai pro perfil sozinho; com SS_PERFORMANCE o Instagram libera se for bem.
  * GET  /api/ig-accounts/schedules            → lista agendamentos
@@ -29,6 +31,8 @@ const db = require('../db/database');
 
 const router = express.Router();
 const IG_GRAPH = 'https://graph.instagram.com/v21.0';
+// is_ai_generated (rótulo "Info de IA") aparece na referência da Meta a partir da v26.0.
+const IG_GRAPH_AI = 'https://graph.instagram.com/v26.0';
 const IG_OAUTH = 'https://www.instagram.com/oauth/authorize';
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 const PUB_DIR = path.join(DATA_DIR, 'output', 'igpub');
@@ -140,7 +144,19 @@ async function publishReel(acc, s) {
     params.trial_params = JSON.stringify({ graduation_strategy: s.trial.graduation_strategy || 'MANUAL' });
     delete params.share_to_feed;
   }
-  const r = await axios.post(`${base}/media`, null, { params, timeout: 60000 });
+  let r;
+  if (s.aiGenerated) {
+    // Autodeclaração de conteúdo feito com IA (avatar HeyGen): rótulo "Info de IA" no post.
+    try {
+      r = await axios.post(`${IG_GRAPH_AI}/${acc.igUserId}/media`, null, { params: { ...params, is_ai_generated: true }, timeout: 60000 });
+      s.aiLabel = 'ok';
+    } catch (err) {
+      // Se a Meta recusar o campo, publica mesmo assim sem o rótulo e registra o motivo no agendamento.
+      console.warn('[igAccounts] is_ai_generated recusado:', metaErr(err));
+      s.aiLabel = 'recusado: ' + metaErr(err);
+    }
+  }
+  if (!r) r = await axios.post(`${base}/media`, null, { params, timeout: 60000 });
   await waitReady(r.data.id, t, 120); // vídeo: até ~6 min processando na Meta
   return publishWithRetry(base, r.data.id, t);
 }
@@ -195,7 +211,7 @@ async function publishWithRetry(base, creationId, t) {
 router.post('/:key/schedule', async (req, res) => {
   const key = req.params.key;
   if (!getAccounts()[key]) return res.status(404).json({ error: `Conta "${key}" não conectada.` });
-  const { images, video, cover, thumbOffset, caption = '', scheduledFor, trial, trialGraduation } = req.body || {};
+  const { images, video, cover, thumbOffset, caption = '', scheduledFor, trial, trialGraduation, aiGenerated } = req.body || {};
   const when = new Date(scheduledFor);
   if (isNaN(when)) return res.status(400).json({ error: 'scheduledFor inválido (ISO 8601).' });
 
@@ -205,6 +221,7 @@ router.post('/:key/schedule', async (req, res) => {
     const dir = path.join(PUB_DIR, id);
     fs.mkdirSync(dir, { recursive: true });
     const entry = { id, key, type: 'reels', caption, scheduledFor: when.toISOString(), status: 'pending', createdAt: new Date().toISOString() };
+    if (aiGenerated) entry.aiGenerated = true;
     if (trial) {
       const g = String(trialGraduation || 'MANUAL').toUpperCase();
       if (!['MANUAL', 'SS_PERFORMANCE'].includes(g)) return res.status(400).json({ error: 'trialGraduation: MANUAL ou SS_PERFORMANCE.' });
@@ -258,6 +275,20 @@ router.get('/schedules', (req, res) => {
   res.json(Object.values(getSchedules()).sort((a, b) => a.scheduledFor.localeCompare(b.scheduledFor)));
 });
 
+// Ajusta um agendamento pendente sem reenviar o vídeo. Hoje só: { aiGenerated: true|false } (reels).
+router.patch('/schedules/:id', (req, res) => {
+  const all = getSchedules();
+  const s = all[req.params.id];
+  if (!s) return res.status(404).json({ error: 'não encontrado' });
+  if (s.status !== 'pending') return res.status(400).json({ error: `status ${s.status}, não dá pra alterar` });
+  if (s.type !== 'reels') return res.status(400).json({ error: 'só reels' });
+  const { aiGenerated } = req.body || {};
+  if (typeof aiGenerated !== 'boolean') return res.status(400).json({ error: 'aiGenerated: true ou false' });
+  s.aiGenerated = aiGenerated;
+  saveSchedules(all);
+  res.json(s);
+});
+
 router.delete('/schedules/:id', (req, res) => {
   const all = getSchedules();
   const s = all[req.params.id];
@@ -283,7 +314,7 @@ async function runDue() {
       try {
         const acc = await ensureFresh(s.key);
         const mediaId = s.type === 'reels' ? await publishReel(acc, s) : await publish(acc, s.imageUrls, s.caption);
-        Object.assign(all[s.id], { status: 'done', mediaId, postedAt: new Date().toISOString() });
+        Object.assign(all[s.id], { status: 'done', mediaId, postedAt: new Date().toISOString(), ...(s.aiLabel ? { aiLabel: s.aiLabel } : {}) });
         console.log(`✅ [ig:${s.key}] publicado ${mediaId}`);
       } catch (err) {
         Object.assign(all[s.id], { status: 'failed', error: metaErr(err) });
