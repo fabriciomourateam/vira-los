@@ -1,0 +1,20 @@
+name: IG contas extras — publicar o que venceu (perfil novo)
+
+# O perfil novo (@fabriciomoura.mentor, key mentoria2) posta às 10h30, 15h e 19h (BRT), com o
+# reels normal 15 min depois do teste. A máquina do Fly dorme; este cron acorda e publica o que venceu.
+# Horários em UTC (BRT = UTC-3): 10h33/10h48, 15h03/15h18, 19h03/19h18.
+on:
+  schedule:
+    - cron: '33,48 13 * * *'
+    - cron: '3,18 18 * * *'
+    - cron: '3,18 22 * * *'
+  workflow_dispatch: {}
+
+jobs:
+  run-due:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - run: |
+          curl -sS -m 600 -X POST https://vira-los.fly.dev/api/ig-accounts/run-due \
+            | jq -c '.processed[]? | {key, id, status, mediaId, error}'
