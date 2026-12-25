@@ -5,7 +5,7 @@
  * conectar uma conta aqui NUNCA mexe na conta principal.
  *
  * GET  /api/ig-accounts                     → lista contas conectadas (sem token)
- * GET  /api/ig-accounts/connect?key=mentoria → redireciona pro login do Instagram
+ * GET  /api/ig-accounts/connect?key=mentoria → { url } do login do Instagram (vale 15 min)
  *      (o retorno cai em /api/instagram/callback com state=acct:<key>, que chama handleCallback)
  * POST /api/ig-accounts/:key/schedule        → { images:[base64 jpeg|png], caption, scheduledFor }
  *      ou reels: { video: base64 mp4, cover?: base64 jpeg|png, thumbOffset?: ms, caption, scheduledFor,
@@ -20,12 +20,16 @@
  * DELETE /api/ig-accounts/schedules/:id      → cancela agendamento pendente
  * POST /api/ig-accounts/run-due              → publica o que já venceu (chamado no horário;
  *                                              a requisição acorda a máquina do Fly)
+ *
+ * Todas as rotas pedem o header x-ig-key (serviço a serviço). Os chats e robôs chamam pela
+ * função mentoria-porta do Supabase, que põe o header sozinha; não chame este servidor direto.
  */
 
 const express = require('express');
 const axios = require('axios');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { v4: uuidv4 } = require('uuid');
 const sharp = (() => { try { return require('sharp'); } catch { return null; } })();
 const { exchangeCodeForToken, getIGUserInfo } = require('../services/instagramService');
@@ -52,6 +56,23 @@ const metaErr = (err) => {
   return e ? `[Meta ${e.code}] ${e.message}` : (err.response?.data?.error_message || err.message);
 };
 
+// ─── Acesso ──────────────────────────────────────────────────────────────────
+// Só a impressão (SHA-256) da chave fica aqui; IG_KEY_SHA256 no ambiente troca sem mexer no código.
+const KEY_SHA256 = process.env.IG_KEY_SHA256 || 'e4342a2d28ff8c7c8e1d8cb4a83fd26bb1daaf4842e0cd66d9ee78821b05457a';
+const sha256 = (v) => crypto.createHash('sha256').update(String(v || '')).digest();
+router.use((req, res, next) => {
+  if (crypto.timingSafeEqual(sha256(req.get('x-ig-key')), Buffer.from(KEY_SHA256, 'hex'))) return next();
+  res.status(401).json({ error: 'não autorizado: use a função mentoria-porta do Supabase' });
+});
+
+// state do login: <key>:<validade>:<assinatura>, pra o retorno só valer pra um link gerado aqui.
+const signState = (key, exp) => crypto.createHmac('sha256', process.env.INSTAGRAM_APP_SECRET || '').update(`${key}:${exp}`).digest('hex');
+function readState(state) {
+  const [key, exp, sig] = String(state || '').split(':');
+  if (!process.env.INSTAGRAM_APP_SECRET || !KEY_RE.test(key) || !(Number(exp) > Date.now())) return null;
+  return crypto.timingSafeEqual(sha256(sig), sha256(signState(key, exp))) ? key : null;
+}
+
 // ─── Conexão ────────────────────────────────────────────────────────────────
 
 router.get('/', (req, res) => {
@@ -65,18 +86,21 @@ router.get('/connect', (req, res) => {
   const key = String(req.query.key || '').toLowerCase();
   if (!KEY_RE.test(key)) return res.status(400).send('key inválida (ex.: ?key=mentoria)');
   const appId = process.env.INSTAGRAM_APP_ID;
-  if (!appId) return res.status(503).send('INSTAGRAM_APP_ID não configurado.');
+  if (!appId || !process.env.INSTAGRAM_APP_SECRET) return res.status(503).send('App do Instagram não configurado.');
+  const exp = Date.now() + 15 * 60000;
   const redirectUri = process.env.INSTAGRAM_REDIRECT_URI || `${SERVER_URL}/api/instagram/callback`;
   const scope = ['instagram_business_basic', 'instagram_business_content_publish', 'instagram_business_manage_insights'].join(',');
   const url = `${IG_OAUTH}?client_id=${appId}&redirect_uri=${encodeURIComponent(redirectUri)}`
-    + `&response_type=code&scope=${encodeURIComponent(scope)}&state=${encodeURIComponent('acct:' + key)}`
+    + `&response_type=code&scope=${encodeURIComponent(scope)}&state=${encodeURIComponent(`acct:${key}:${exp}:${signState(key, exp)}`)}`
     + '&force_reauth=true';
-  res.redirect(url);
+  res.json({ url });
 });
 
-// Chamado por /api/instagram/callback quando state = acct:<key>
-async function handleCallback(req, res, key) {
+// Chamado por /api/instagram/callback quando state = acct:<key>:<validade>:<assinatura>
+async function handleCallback(req, res, state) {
   const { code, error, error_description } = req.query;
+  const key = readState(state);
+  if (!key) return res.status(400).send('<h2>Link vencido</h2><p>Peça um link novo no chat e tente de novo.</p>');
   if (error || !code) {
     return res.redirect(`${FRONTEND_URL}?ig_error=${encodeURIComponent(error_description || error || 'Acesso negado')}`);
   }
