@@ -399,15 +399,36 @@ router.delete('/schedules/:id', (req, res) => {
   res.json(s);
 });
 
+// Pausa: com a fila publicada por outro serviço, este servidor não publica mais nada (mesmo que tenha pendentes).
+router.put('/pausa', (req, res) => {
+  const { pausado } = req.body || {};
+  if (typeof pausado !== 'boolean') return res.status(400).json({ error: 'pausado: true ou false' });
+  db.writeObj('ig_pausa', { pausado, em: new Date().toISOString() });
+  res.json({ pausado, publicando: running });
+});
+
+// Entrega as contas pro serviço que assume a fila. Destino fixo; nada do acesso volta na resposta.
+const DESTINO = 'https://qhzifnyjyxdushxorzrk.supabase.co/functions/v1/mentoria-porta/contas/receber';
+router.post('/entregar-contas', async (req, res) => {
+  const contas = Object.entries(getAccounts()).map(([key, a]) => ({ key, ...a }));
+  try {
+    const r = await axios.post(DESTINO, { contas }, { headers: { 'x-ig-key': req.get('x-ig-key') }, timeout: 30000 });
+    res.json({ ok: true, contas: r.data.contas });
+  } catch (err) {
+    res.status(502).json({ error: `destino respondeu ${err.response?.status || 'nada'}` });
+  }
+});
+
 let running = false;
 async function runDue() {
-  if (running) return [];
+  if (running || db.readObj('ig_pausa').pausado) return [];
   running = true;
   const done = [];
   try {
     const nowIso = new Date().toISOString();
     for (const s of Object.values(getSchedules())) {
       if (s.status !== 'pending' || s.scheduledFor > nowIso) continue;
+      if (db.readObj('ig_pausa').pausado) break;
       const all = getSchedules();
       all[s.id].status = 'posting';
       saveSchedules(all);
